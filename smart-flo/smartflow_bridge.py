@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import time
 from datetime import datetime, timezone
 
 import audioop
@@ -81,6 +82,10 @@ class SmartfloLiveKitBridge:
         self.ws = None
         self.chunk_counter = 1
         self._closed = asyncio.Event()
+        # Smartflow chunk-forwarding latency stats (reset every report window)
+        self._fwd_chunks: int = 0
+        self._fwd_total_us: float = 0.0
+        self._fwd_report_t: float = 0.0
 
     @staticmethod
     def _resolve_customer_phone(from_number: str = None, to_number: str = None) -> str:
@@ -136,6 +141,7 @@ class SmartfloLiveKitBridge:
         audio_stream = rtc.AudioStream(track, sample_rate=8000, num_channels=1, frame_size_ms=20)
         async for event in audio_stream:
             if self._closed.is_set(): break
+            _chunk_t0 = time.monotonic()
             pcm = event.frame.data.tobytes()
             mulaw = audioop.lin2ulaw(pcm, 2)
             try:
@@ -147,6 +153,21 @@ class SmartfloLiveKitBridge:
                 self.chunk_counter += 1
             except:
                 break
+            _chunk_us = (time.monotonic() - _chunk_t0) * 1_000_000
+            self._fwd_chunks += 1
+            self._fwd_total_us += _chunk_us
+            _now = time.monotonic()
+            if self._fwd_report_t == 0.0:
+                self._fwd_report_t = _now
+            elif _now - self._fwd_report_t >= 5.0:
+                avg_ms = (self._fwd_total_us / self._fwd_chunks) / 1000.0
+                print(
+                    f"[BRIDGE] 📡 SMARTFLOW: {self._fwd_chunks} chunks in 5s, "
+                    f"avg chunk latency={avg_ms:.3f}ms (PCM→µ-law+send)"
+                )
+                self._fwd_chunks = 0
+                self._fwd_total_us = 0.0
+                self._fwd_report_t = _now
 
     async def send_smartflo_audio_to_livekit(self, audio_payload: str):
         try:

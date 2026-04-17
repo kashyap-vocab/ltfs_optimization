@@ -60,6 +60,17 @@ def _to_numeric(v: Any) -> Optional[float]:
         return None
 
 
+def _coerce_bool(value: Any) -> Optional[bool]:
+    """Safely coerce agent/LLM boolean values (True, False, 'YES', 'NO', 1, 0) to Python bool."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    return str(value).strip().upper() in ("YES", "TRUE", "1")
+
+
 def _coerce_payment_date(value: Any) -> Optional[date]:
     """Normalize agent/session payment dates (e.g. dd-mm-yyyy) to a DB date."""
     if value is None or value == "":
@@ -256,7 +267,7 @@ def _persist_feedback_to_db_sync(call_id: str, agreement_no: Optional[str] = Non
             identity_val = str(data.get("identity_confirmed") or "").upper()
             feedback.identity_confirmed = identity_val == "YES"
             feedback.loan_taken = data.get("loan_taken") is True
-            feedback.last_month_payment = data.get("last_month_payment")
+            feedback.last_month_payment = _coerce_bool(data.get("last_month_payment"))
 
             # Payment details
             feedback.payee = payment.get("payee") or data.get("payee")
@@ -279,7 +290,7 @@ def _persist_feedback_to_db_sync(call_id: str, agreement_no: Optional[str] = Non
 
             # Survey outcome
             feedback.stage = data.get("stage")
-            feedback.confirmed = data.get("confirmed")
+            feedback.confirmed = _coerce_bool(data.get("confirmed"))
             feedback.category = data.get("category")
             feedback.started_at = started_at
             # Persist Smartflow callSid (if captured from participant identity).

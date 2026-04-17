@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Callable, Optional
 
 from livekit.agents import metrics, MetricsCollectedEvent
+
+_LOGS_DIR = Path(__file__).parent.parent / "logs"
 
 _S_TO_MS = 1000.0
 
@@ -75,6 +79,10 @@ class MetricsTracker:
         self._turns: dict[int, TurnMetrics] = {}
         self._current_turn_id = 0
         self._alerts: list[ThresholdAlert] = []
+        self._prev_turn: Optional[TurnMetrics] = None  # for telephonic latency calc
+        self._call_id: str = "unknown"
+        self._agreement_no: str = "unknown"
+        self._exchange_count: int = 0
         self._handlers: dict[type, Callable] = {
             metrics.STTMetrics: self._apply_stt,
             metrics.EOUMetrics: self._apply_eou,
@@ -82,6 +90,10 @@ class MetricsTracker:
             metrics.TTSMetrics: self._apply_tts,
             # metrics.VADMetrics: self._apply_vad,
         }
+
+    def set_session_info(self, call_id: str, agreement_no: str) -> None:
+        self._call_id = call_id or "unknown"
+        self._agreement_no = agreement_no or "unknown"
 
     def start_turn(self) -> int:
         self._current_turn_id += 1
@@ -138,6 +150,7 @@ class MetricsTracker:
         self._alert_if_exceeded("LLM TTFT", turn.llm_ttft_ms, self._LLM_TTFT_LIMIT_MS)
         self._alert_if_exceeded("LLM Total", turn.llm_ms, self._LLM_LIMIT_MS)
         self._alert_if_exceeded("Total Latency", turn.total_ms, self._TOTAL_LIMIT_MS)
+        self._prev_turn = turn  # saved so _apply_tts can complete the telephonic calc
         self.start_turn()
 
     def _apply_tts(self, turn: TurnMetrics, metric: metrics.TTSMetrics) -> None:
@@ -149,6 +162,51 @@ class MetricsTracker:
             f"audio={metric.audio_duration * _S_TO_MS:.0f}ms  chars={metric.characters_count}"
         )
         self._alert_if_exceeded("TTS", turn.tts_ms, self._TTS_LIMIT_MS)
+        # Telephonic end-to-end: time from user finishing speech → customer hears first word
+        # = STT + EOU (from prev turn) + LLM_TTFT (from prev turn) + TTS_TTFB (this turn)
+        if self._prev_turn is not None:
+            tele_ms = (
+                (self._prev_turn.stt_ms or 0.0)
+                + (self._prev_turn.eou_ms or 0.0)
+                + (self._prev_turn.llm_ttft_ms or 0.0)
+                + turn.tts_ttfb_ms
+            )
+            print(f"📞 TELEPHONIC: {tele_ms:.0f}ms  (STT={self._prev_turn.stt_ms or 0:.0f} + EOU={self._prev_turn.eou_ms or 0:.0f} + LLM_TTFT={self._prev_turn.llm_ttft_ms or 0:.0f} + TTS_TTFB={turn.tts_ttfb_ms:.0f})")
+            self._exchange_count += 1
+            self._write_csv_row({
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "call_id": self._call_id,
+                "agreement_no": self._agreement_no,
+                "exchange": self._exchange_count,
+                "stt_ms": round(self._prev_turn.stt_ms or 0),
+                "eou_ms": round(self._prev_turn.eou_ms or 0),
+                "llm_ttft_ms": round(self._prev_turn.llm_ttft_ms or 0),
+                "llm_total_ms": round(self._prev_turn.llm_ms or 0),
+                "llm_tokens": self._prev_turn.llm_tokens or 0,
+                "tts_ttfb_ms": round(turn.tts_ttfb_ms),
+                "tts_total_ms": round(turn.tts_ms),
+                "tts_chars": turn.tts_characters or 0,
+                "telephonic_ms": round(tele_ms),
+            })
+
+    _CSV_FIELDS = [
+        "timestamp", "call_id", "agreement_no", "exchange",
+        "stt_ms", "eou_ms", "llm_ttft_ms", "llm_total_ms", "llm_tokens",
+        "tts_ttfb_ms", "tts_total_ms", "tts_chars", "telephonic_ms",
+    ]
+
+    def _write_csv_row(self, row: dict) -> None:
+        try:
+            _LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            csv_path = _LOGS_DIR / f"latency_{datetime.now().strftime('%Y-%m-%d')}.csv"
+            write_header = not csv_path.exists()
+            with open(csv_path, "a", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=self._CSV_FIELDS)
+                if write_header:
+                    writer.writeheader()
+                writer.writerow(row)
+        except Exception as e:
+            print(f"⚠️  CSV write error: {e}")
 
     def _apply_vad(self, _turn: TurnMetrics, metric: metrics.VADMetrics) -> None:
         print(f"🎙️  VAD: {metric.inference_count} inferences  idle={metric.idle_time * _S_TO_MS:.0f}ms")

@@ -173,6 +173,7 @@ async def my_agent(ctx: agents.JobContext):
         feedback_sessions[call_id]["customer_name"] = customer_name
 
     print(f"\n🎯 SESSION START | Room: {call_id} | Agreement: {agreement_no}")
+    tracker.set_session_info(call_id, agreement_no or "")
 
     # Set up end-call signal (moved here so _signal_hangup can reference it)
     call_end_signals[call_id] = asyncio.Event()
