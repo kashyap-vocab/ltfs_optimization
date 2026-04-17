@@ -63,8 +63,18 @@ def _sanitize_assistant_text(text: str) -> str:
 
 def prewarm(proc: agents.JobProcess):
     print("🔥 PREWARMING MODELS...")
-    proc.userdata["vad"] = silero.VAD.load()
-    proc.userdata["stt"] = deepgram.STT(model="nova-3", language="hi")
+    # proc.userdata["vad"] = silero.VAD.load()
+    # proc.userdata["stt"] = deepgram.STT(model="nova-3", language="hi")
+    proc.userdata["vad"] = silero.VAD.load(
+        min_silence_duration=400,
+    )
+
+    proc.userdata["stt"] = deepgram.STT(
+        model="nova-3",
+        language="hi",
+        interim_results=True,
+        no_delay=True,
+    )
     proc.userdata["llm"] = google.LLM(
         model="gemini-2.0-flash",
         temperature=0.1,
@@ -207,7 +217,6 @@ async def my_agent(ctx: agents.JobContext):
         stt=ctx.proc.userdata["stt"],
         llm=ctx.proc.userdata["llm"],
         tts=session_tts,
-        vad=ctx.proc.userdata["vad"],
         preemptive_generation=True,
     )
 
