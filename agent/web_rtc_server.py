@@ -66,7 +66,7 @@ def prewarm(proc: agents.JobProcess):
     # proc.userdata["vad"] = silero.VAD.load()
     # proc.userdata["stt"] = deepgram.STT(model="nova-3", language="hi")
     proc.userdata["vad"] = silero.VAD.load(
-        min_silence_duration=400,
+        min_silence_duration=600,
     )
 
     proc.userdata["stt"] = deepgram.STT(
